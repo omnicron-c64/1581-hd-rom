@@ -11,7 +11,12 @@ Experimental high-density floppy firmware for the Commodore 1581, based on
 | [Disk format](docs/FORMAT.md)
 | [Testing and hardware results](docs/TESTING.md)
 
-The first release is `v0.1.0-alpha.1`. Use its 32 KiB raw image for a suitable
+Version `v0.1.0-alpha.2` corrects an inherited write-precompensation selection
+bug. The historical `v0.1.0-alpha.1` image still contains the stock behavior.
+See [the precompensation analysis](docs/PRECOMPENSATION.md) for the difference
+and the remaining hardware-validation limits.
+
+Use the `v0.1.0-alpha.2` prerelease's 32 KiB raw image for a suitable
 27256/27C256 replacement, or the mirrored 64 KiB image only with a compatible
 larger-chip setup. See the programming guide before choosing an image.
 
@@ -121,7 +126,8 @@ revision-02 SHA-256 in `firmware-baseline.json`. Only then is the HD derivative
 built. The ROM signature is recalculated for the derivative; revision 02's
 checksum-test bypass and interrupt-masked controller dispatch are preserved.
 
-The authoritative HD additions are in `firmware/hd-support.src`, with integration
+The authoritative HD additions are in `firmware/hd-support.src`, with the shared
+write-precompensation policy in `firmware/precomp.src` and integration
 changes in `tools/build_firmware.py`. Generated complete source trees and symbol
 maps are placed under `build/`. Keep the files under `upstream/` unchanged.
 

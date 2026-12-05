@@ -5,6 +5,8 @@ venv/
 /build/
 /eprom/
 /1581-HD-EPROM-experimental.zip
+/1581-HD-EPROM-precomp-fix-unreleased.zip
+/1581-hd-rom-source-*.zip
 /analysis/rebuilt-01.bin
 /analysis/symbols-01.json
 /.publish/

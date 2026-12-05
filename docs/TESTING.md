@@ -2,7 +2,9 @@
 
 ## Current status
 
-The initial image passed **16 local software tests** using py65 1.2.0, executing
+The alpha.1 image passed **16 local software tests**. The alpha.2 build
+passes **22 tests**, including six new write-precompensation
+regressions. These use py65 1.2.0, executing
 the assembled 6502 code against a synthetic WD177x sector model. The test suite
 uses seek stubs. **No physical 1581, WD1770/WD1772, FZ-357A, or FB-357A hardware
 has been tested for this project.** There are no confirmed hardware results yet.
@@ -25,6 +27,10 @@ the test report identifies the tested image; a different image needs a new run.
 - BASIC PRINT#-style mode commands, including the trailing carriage return.
 - HD and DD DOS NEW command paths. These tests substitute blank synthetic
   media for the physical formatting operation, tested separately.
+- Reproduction of the stock revision-02 precompensation selection bug, corrected
+  flag polarity for every cylinder in both modes and multiple sector origins,
+  preservation of unrelated command bits, and command-byte traces from DD
+  cached writes, HD sector writes, and the streaming formatter.
 
 Run the suite with `python tools/check_firmware.py`. Simulation does not test
 analog recording, actual DRQ timing, real CRC generation, motor spin-up,

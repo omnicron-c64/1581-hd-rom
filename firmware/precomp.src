@@ -1,0 +1,31 @@
+; WD177x Type-II/III bit 1 is active-low: clear = precompensation enabled.
+; Shared by DD cached writes, HD sector writes, and the streaming formatter.
+; A is the zero-based physical cylinder. Keep the stock effective boundary
+; (44 with normal pstartsec=1), but do not subtract a sector ID from a cylinder.
+; The original routine is retained as precmp_dd for regression comparisons;
+; it is not the DD-mode entry point. Both modes call this corrected policy.
+precomp_first_cylinder = 44
+
+precmp
+    cmp #precomp_first_cylinder
+    bcs precomp_enable
+
+; Outer cylinders 0-43: P=1, precompensation disabled.
+precomp_disable
+    lda wdwritesector
+    ora #bit1
+    sta wdwritesector
+    lda wdwritetrack
+    ora #bit1
+    sta wdwritetrack
+    rts
+
+; Inner cylinders 44-79: P=0, precompensation enabled.
+precomp_enable
+    lda wdwritesector
+    and #all-bit1
+    sta wdwritesector
+    lda wdwritetrack
+    and #all-bit1
+    sta wdwritetrack
+    rts

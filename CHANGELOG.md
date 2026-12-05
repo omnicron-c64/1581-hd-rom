@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.1.0-alpha.2
+
+- Correct the inherited WD177x active-low write-precompensation selection in
+  both DD and HD operation: disable it on physical cylinders 0-43, enable it
+  on cylinders 44-79, and keep all other command bits unchanged.
+- Remove the sector-ID subtraction from that policy, eliminating cylinder-0
+  underflow and dependence on the first physical sector number.
+- Add six regression tests, including stock-bug reproduction and actual
+  commands emitted by DD cached writes, HD writes, and the streaming formatter.
+- Credit Jim Drew's report, supplied by the project owner, for prompting the
+  investigation. See [analysis and sources](docs/PRECOMPENSATION.md).
+
+The correction is included in alpha.2. The historical `v0.1.0-alpha.1` binary
+still contains the inherited selection bug. Hardware validation is pending.
+
 ## v0.1.0-alpha.1
 
 First experimental release, based on an exact rebuild of Commodore 318045-02.

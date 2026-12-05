@@ -28,7 +28,7 @@ def sources(hd=False):
         # Keep every stock entry point available through an HD/DD wrapper.
         wrappers = {
             "DSKINT.SRC": ["psetdef"],
-            "MSUB.SRC": ["trk_in_mem"],
+            "MSUB.SRC": ["trk_in_mem", "precmp"],
             "MROUT.SRC": ["read_ctl", "wrtsd_ctl", "fmtver_ctl", "fmtrk"],
             "FRETS.SRC": ["bamtrk"],
             "BAMUTL.SRC": ["rdbam", "bamout"],
@@ -56,7 +56,8 @@ def sources(hd=False):
         # All U0 commands exposing the stock track cache are rejected in HD
         # mode. Standard IEC and fast-serial DOS operations use regular jobs.
         files["SERLIB.SRC"] = replace_once(files["SERLIB.SRC"],
-            "\t.INCLUDE vects", "\t.INCLUDE hdsupport\n\t.INCLUDE vects")
+            "\t.INCLUDE vects", "\t.INCLUDE precomp\n\t.INCLUDE hdsupport\n\t.INCLUDE vects")
+        files["PRECOMP.SRC"] = (ROOT / "firmware/precomp.src").read_text()
         files["HDSUPPOR.SRC"] = (ROOT / "firmware/hd-support.src").read_text()
     destination = ROOT / "build" / ("source-hd" if hd else "source-rev02")
     destination.mkdir(parents=True, exist_ok=True)

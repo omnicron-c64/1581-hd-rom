@@ -234,6 +234,90 @@ class Machine:
 
 
 class FirmwareTests(unittest.TestCase):
+    def test_stock_revision_02_reproduces_reported_precomp_bug(self):
+        stock = (ROOT / "build/1581-rev02-rebuilt.bin").read_bytes()
+        symbols = json.loads((ROOT / "build/symbols-rev02.json").read_text())
+        self.assertEqual(symbols["precmp"], 0xcfe3)
+        cpu = MPU()
+        cpu.memory[0x8000:] = stock
+        cpu.memory[symbols["pstartsec"]] = 1
+        for cylinder in range(80):
+            cpu.memory[symbols["wdwritesector"]] = 0xaa
+            cpu.memory[symbols["wdwritetrack"]] = 0xfa
+            cpu.a = cylinder
+            cpu.sp = symbols["dtos"]
+            cpu.stPushWord(0x7ffe)
+            cpu.pc = symbols["precmp"]
+            for _ in range(40):
+                if cpu.pc == 0x7fff:
+                    break
+                cpu.step()
+            self.assertEqual(cpu.pc, 0x7fff)
+            bit = 0 if 1 <= cylinder <= 43 else 2
+            self.assertEqual(cpu.memory[symbols["wdwritesector"]], 0xa8 | bit)
+            self.assertEqual(cpu.memory[symbols["wdwritetrack"]], 0xf8 | bit)
+
+    def test_precomp_policy_all_cylinders_both_modes_and_sector_origins(self):
+        for hd in (False, True):
+            m = Machine(hd=hd)
+            for origin in (0, 1, 5, 20, 255):
+                m.set("pstartsec", origin)
+                for cylinder in range(80):
+                    for previous_bit in (0, 2):
+                        m.set("wdwritesector", 0xa8 | previous_bit)
+                        m.set("wdwritetrack", 0xf8 | previous_bit)
+                        m.call("precmp", a=cylinder)
+                        bit = 2 if cylinder <= 43 else 0
+                        self.assertEqual(m.get("wdwritesector"), 0xa8 | bit)
+                        self.assertEqual(m.get("wdwritetrack"), 0xf8 | bit)
+                        self.assertEqual(m.get("pstartsec"), origin)
+
+    def test_precomp_changes_only_flag_bit(self):
+        m = Machine()
+        for cylinder in (0, 43, 44, 79):
+            for initial in range(256):
+                m.set("wdwritesector", initial)
+                m.set("wdwritetrack", initial ^ 0x85)
+                m.call("precmp", a=cylinder)
+                bit = 2 if cylinder <= 43 else 0
+                self.assertEqual(m.get("wdwritesector"), (initial & 0xfd) | bit)
+                self.assertEqual(m.get("wdwritetrack"), ((initial ^ 0x85) & 0xfd) | bit)
+
+    def test_hd_sector_writes_emit_correct_precomp_commands(self):
+        m = Machine()
+        for cylinder in (0, 1, 43, 44, 79):
+            m.memory.commands.clear()
+            status, _ = m.logical_io(cylinder+1, 79, write=bytes([cylinder])*256)
+            self.assertEqual(status, 0)
+            writes = [cmd for cmd, _ in m.memory.commands if cmd & 0xf0 == 0xa0]
+            self.assertEqual(writes, [0xaa if cylinder <= 43 else 0xa8])
+
+    def test_stream_formatter_emits_correct_precomp_commands(self):
+        m = Machine()
+        m.set("fillbyte", 0)
+        for cylinder in (0, 1, 43, 44, 79):
+            m.set("cmdtrk", cylinder)
+            m.memory.commands.clear()
+            # Execute the stock streaming kernel, including its real precmp
+            # call. The rotation guard has its own integration tests.
+            m.call("fmtrk_dd")
+            formats = [cmd for cmd, _ in m.memory.commands if cmd & 0xf0 == 0xf0]
+            self.assertEqual(formats, [0xfa if cylinder <= 43 else 0xf8])
+
+    def test_dd_cached_writes_emit_correct_precomp_commands(self):
+        m = Machine(hd=False)
+        m.set("cache", 0)
+        m.memory[SYMBOLS["cache"]+1] = 0x0c
+        m.set("fillbyte", 0xf5)
+        for cylinder in (0, 1, 43, 44, 79):
+            m.set("cmdtrk", cylinder)
+            m.set("cachetrk", cylinder)
+            m.memory.commands.clear()
+            m.call("wrtold_ctl", stops=("back", "errr"))
+            self.assertEqual(m.cpu.pc, SYMBOLS["back"])
+            writes = [cmd for cmd, _ in m.memory.commands if cmd & 0xf0 == 0xa0]
+            self.assertEqual(writes, [0xaa if cylinder <= 43 else 0xa8]*10)
+
     def test_rom_signature_and_revision_02_dispatch(self):
         self.assertEqual(len(ROM), 32768)
         self.assertEqual(int.from_bytes(ROM[:2], "little"), binascii.crc_hqx(ROM[2:], 65535))
