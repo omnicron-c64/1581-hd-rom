@@ -1,0 +1,45 @@
+{
+  "baseline_revision": "318045-02",
+  "baseline_verified": true,
+  "baseline_sha256": "8f689277f36be357f5f105e6e606c35c42e73c581cdeec14b58f31850dfbcfcb",
+  "reference_sha256": "c4f79a344e3289522b6ea6d87baba2b8998cf2caf4b62edb0734de82092be650",
+  "changed_bytes": 8,
+  "ranges": [
+    {
+      "cpu_start": "$AF8C",
+      "cpu_end_inclusive": "$AF8C",
+      "file_offset": 12172,
+      "rev01": "3a",
+      "rev02": "00"
+    },
+    {
+      "cpu_start": "$C160",
+      "cpu_end_inclusive": "$C162",
+      "file_offset": 16736,
+      "rev01": "6c 48 00",
+      "rev02": "4c af c5"
+    },
+    {
+      "cpu_start": "$C5AF",
+      "cpu_end_inclusive": "$C5B2",
+      "file_offset": 17839,
+      "rev01": "ff ff ff ff",
+      "rev02": "78 6c 48 00"
+    }
+  ],
+  "observations": [
+    {
+      "address": "$AF8B",
+      "rev01_instruction": "BNE $AFC7",
+      "rev02_instruction": "BNE $AF8D",
+      "effect": "The checksum-test branch now lands on the following instruction; the ROM-checksum error path is bypassed here."
+    },
+    {
+      "address": "$C160",
+      "rev01_instruction": "JMP ($0048)",
+      "rev02_instruction": "JMP $C5AF",
+      "effect": "The new target executes SEI followed by JMP ($0048), disabling maskable interrupts before indirect dispatch."
+    }
+  ],
+  "status": "Binary audit only; no HD implementation or hardware validation"
+}

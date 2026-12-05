@@ -1,0 +1,41 @@
+name: Build and publish experimental ROM
+
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+
+concurrency:
+  group: publish-experimental-rom
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  prerelease:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the source commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install the pinned CPU simulator
+        run: python -m pip install -r requirements.txt
+      - name: Verify stock rebuilds and run CPU tests
+        run: python tools/check_firmware.py
+      - name: Package and check EPROM images
+        run: |
+          python tools/package_eprom.py
+          python tools/verify_eprom.py build/1581-318045-02-hd-experimental.bin --image eprom/1581-HD-REV02-27C256-32K.bin
+      - name: Publish the alpha prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/publish_release.py

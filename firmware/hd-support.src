@@ -1,0 +1,636 @@
+; Experimental FZ-357A HD support, derived from verified 318045-02.
+; One volume: 80 cylinders, 80 logical 256-byte blocks per cylinder.
+; Mode selection: U0>H / U0>D. Reset defaults to DD.
+; HD I/O is synchronous, using a 512-byte read/modify/write buffer.
+; No added RAM. $02f4-$02ff are beyond the stock variables ($02f3).
+hd_mode = $02f4
+hd_sector = $02f5
+hd_half = $02f6
+hd_bam_page = $02f7
+hd_io_page = $02f8
+hd_bam_op = $02f9
+hd_work = $02fa
+hd_count = $02fb
+hd_saved = $02fc
+hd_bam_busy = $02fd
+hd_buffer = $0e00
+hd_verify = $1000
+
+; Explicit switching closes channels and flushes the old DD cache before
+; changing geometry. Other U0 burst commands are unsupported in HD mode.
+user
+    lda cmdbuf+1
+    cmp #'0
+    bne hd_user_stock
+    lda cmdsiz
+    cmp #4
+    beq hd_user_check
+    cmp #5
+    bne hd_user_burst
+    lda cmdbuf+4
+    cmp #13
+    bne hd_user_burst
+hd_user_check
+    lda cmdbuf+2
+    cmp #'>
+    bne hd_user_burst
+    lda cmdbuf+3
+    cmp #'H
+    beq hd_user_select
+    cmp #'D
+    bne hd_user_burst
+hd_user_select
+    pha
+    jsr clrchn
+    jsr ieeedumptrk
+    pla
+    cmp #'H
+    beq hd_user_high
+    lda #0
+    .byte skip2
+hd_user_high
+    lda #1
+    sta hd_mode
+    lda #0
+    sta dirty
+    sta bam1
+    lda #$80
+    sta cachetrk
+    lda #1
+    sta wpsw
+    jsr psetdef
+    jsr setdef
+    jsr hd_directory_start
+    sta dirst
+    jmp endcmd
+hd_user_burst
+    lda hd_mode
+    beq hd_user_stock
+    lda #badcmd
+    jmp cmderr
+hd_user_stock
+    jmp user_dd
+
+psetdef
+    jsr psetdef_dd
+    lda hd_mode
+    beq hd_geometry_done
+    lda #80
+    sta numsec
+    lda #20
+    sta pnumsec
+    sta pendsec
+    sta maxsek
+    lda #'H
+    sta vernum
+hd_geometry_done
+    lda hd_mode
+    bne hd_geometry_return
+    lda #'D
+    sta vernum
+hd_geometry_return
+    rts
+
+hd_directory_start
+    lda hd_mode
+    beq hd_directory_dd
+    lda #5
+    rts
+hd_directory_dd
+    lda #3
+    rts
+
+trk_in_mem
+    lda hd_mode
+    bne hd_no_cache
+    jmp trk_in_mem_dd
+hd_no_cache
+    rts
+
+read_ctl
+wrtsd_ctl
+    lda hd_mode
+    bne hd_logical_io
+    jmp read_ctl_dd
+hd_logical_io
+    lda cindex
+    cmp #0
+    beq hd_job_supported
+    cmp #8
+    beq hd_job_supported
+    lda #$0e
+    jmp errr
+hd_job_supported
+    jsr seek
+    lda header+3
+    cmp #2
+    beq hd_job_size_ok
+    lda #$0e
+    jmp errr
+hd_job_size_ok
+    lda cmdtrk
+    cmp header
+    beq hd_job_track_ok
+    jmp wrongtrk
+hd_job_track_ok
+    sta wdtrk
+    jsr precmp
+    ldy hdrjob
+    lda hdrs2+1,y
+    sta hd_sector
+    lda hdrs+1,y
+    and #1
+    sta hd_half
+    lda #>hd_buffer
+    sta hd_io_page
+    jsr hd_read_sector
+    beq hd_job_read_ok
+    jmp errr
+hd_job_read_ok
+    ldx nextjob
+    lda bufind,x
+    sta ip+3
+    lda hd_half
+    clc
+    adc #>hd_buffer
+    sta ip+5
+    ldy #0
+    sty ip+2
+    sty ip+4
+    lda cindex
+    cmp #8
+    beq hd_job_write
+hd_copy_from_sector
+    lda (ip+4),y
+    sta (ip+2),y
+    iny
+    bne hd_copy_from_sector
+    lda #0
+    jmp errr
+hd_job_write
+    lda wpstat
+    beq hd_job_writable
+    lda #8
+    jmp errr
+hd_job_writable
+hd_copy_to_sector
+    lda (ip+2),y
+    sta (ip+4),y
+    iny
+    bne hd_copy_to_sector
+    jsr hd_write_sector
+    beq hd_job_written
+    jmp errr
+hd_job_written
+    bit iobyte
+    bpl hd_job_success
+    lda #>hd_verify
+    sta hd_io_page
+    jsr hd_read_sector
+    beq hd_job_compare
+    jmp errr
+hd_job_compare
+    ldy #0
+hd_compare_first
+    lda hd_buffer,y
+    cmp hd_verify,y
+    bne hd_job_verify_error
+    iny
+    bne hd_compare_first
+hd_compare_second
+    lda hd_buffer+256,y
+    cmp hd_verify+256,y
+    bne hd_job_verify_error
+    iny
+    bne hd_compare_second
+hd_job_success
+    lda #0
+    jmp errr
+hd_job_verify_error
+    lda #7
+    jmp errr
+
+; Physical 512-byte transfers. These preserve the stock DRQ polling shape
+; and WDTEST alignment. Return the controller status in A (zero = success).
+hd_setup_sector
+    lda hd_sector
+    sta wdsec
+    jsr delay40
+    lda #0
+    sta ip+4
+    lda hd_io_page
+    sta ip+5
+    rts
+hd_read_sector
+    jsr hd_setup_sector
+    lda wdreadsector
+    jsr wdbusy
+    ldy #2
+    WDTEST
+hd_read_drq
+    lda wdstat
+    and #3
+    lsr a
+    bcc hd_read_finished
+    beq hd_read_drq
+    sty yreg
+    ldy #0
+    lda wddat
+    sta (ip+4),y
+    ldy yreg
+    inc ip+4
+    bne hd_read_drq
+    inc ip+5
+    dey
+    bne hd_read_drq
+hd_read_finished
+    jmp getwdstat
+hd_write_sector
+    jsr hd_setup_sector
+    lda wdwritesector
+    jsr wdbusy
+    ldy #2
+    WDTEST
+hd_write_drq
+    lda wdstat
+    and #3
+    lsr a
+    bcc hd_write_finished
+    beq hd_write_drq
+    sty yreg
+    ldy #0
+    lda (ip+4),y
+    sta wddat
+    ldy yreg
+    inc ip+4
+    bne hd_write_drq
+    inc ip+5
+    dey
+    bne hd_write_drq
+hd_write_finished
+    jmp getwdstat
+
+; Formatting emits all 20 sectors with the stock streaming formatter.
+; HD verification reads each sector into the fixed 512-byte buffer rather
+; than attempting to cache a complete 10 KiB track side.
+fmtrk
+    lda hd_mode
+    beq hd_format_stock
+    jsr hd_check_rotation
+    bcc hd_format_stock
+    lda #6
+    jmp errr
+hd_format_stock
+    jmp fmtrk_dd
+
+; Check the actual index period before destructive HD formatting. The WD
+; force-interrupt command exposes Type-I index status. The stock onems
+; routine is calibrated for the 1581's 2 MHz CPU. Accept approximately
+; 300-510 ms per revolution; DD's 200 ms period must fail. Each wait is
+; bounded to approximately 768 ms, including the no-index case.
+hd_check_rotation
+    jsr wdabort
+    jsr hd_index_low
+    bcs hd_rotation_bad
+    jsr hd_index_high
+    bcs hd_rotation_bad
+    jsr hd_index_reset
+    jsr hd_index_low_wait
+    bcs hd_rotation_bad
+    jsr hd_index_high_wait
+    bcs hd_rotation_bad
+    lda hd_saved
+    cmp #1
+    bne hd_rotation_bad
+    lda hd_count
+    cmp #44
+    bcc hd_rotation_bad
+    clc
+    rts
+hd_rotation_bad
+    sec
+    rts
+hd_index_reset
+    lda #0
+    sta hd_count
+    sta hd_saved
+    rts
+hd_index_low
+    jsr hd_index_reset
+hd_index_low_wait
+    lda wdstat
+    and #2
+    beq hd_index_found
+    jsr hd_index_tick
+    bcc hd_index_low_wait
+    rts
+hd_index_high
+    jsr hd_index_reset
+hd_index_high_wait
+    lda wdstat
+    and #2
+    bne hd_index_found
+    jsr hd_index_tick
+    bcc hd_index_high_wait
+    rts
+hd_index_found
+    clc
+    rts
+hd_index_tick
+    jsr onems
+    inc hd_count
+    bne hd_index_not_overflow
+    inc hd_saved
+hd_index_not_overflow
+    lda hd_saved
+    cmp #3
+    rts
+
+fmtver_ctl
+    lda hd_mode
+    bne hd_format_verify
+    jmp fmtver_ctl_dd
+hd_format_verify
+    jsr seek
+    lda cmdtrk
+    sta wdtrk
+    lda #1
+    sta hd_sector
+    lda #>hd_buffer
+    sta hd_io_page
+hd_format_verify_sector
+    jsr hd_read_sector
+    beq hd_format_compare
+    jmp errr
+hd_format_compare
+    ldy #0
+hd_format_compare_byte
+    lda hd_buffer,y
+    cmp fillbyte
+    bne hd_format_verify_bad
+    lda hd_buffer+256,y
+    cmp fillbyte
+    bne hd_format_verify_bad
+    iny
+    bne hd_format_compare_byte
+    inc hd_sector
+    lda hd_sector
+    cmp #21
+    bcc hd_format_verify_sector
+    lda #0
+    rts
+hd_format_verify_bad
+    lda #7
+    jmp errr
+
+; Four BAM sectors, 20 cylinders per sector. Each entry consists of an
+; 80-block free count and ten bitmap bytes. Header is 16 bytes.
+hd_bam_dispatch
+    lda hd_mode
+    bne hd_bamtrk
+    jmp bamtrk_dd
+hd_bamtrk
+    txa
+    pha
+    lda track
+    sec
+    sbc #1
+    ldx #>bam1
+hd_bam_divide
+    cmp #20
+    bcc hd_bam_offset
+    sbc #20
+    inx
+    bne hd_bam_divide
+hd_bam_offset
+    stx bmpnt+1
+    sta bmpnt
+    asl a
+    asl a
+    clc
+    adc bmpnt
+    asl a
+    clc
+    adc bmpnt
+    adc #16
+    sta bmpnt
+    pla
+    tax
+    ldy #0
+    rts
+hd_bam_width
+    ldy #6
+    lda hd_mode
+    beq hd_bam_width_done
+    ldy #11
+hd_bam_width_done
+    rts
+
+rdbam
+    lda hd_mode
+    bne hd_rdbam
+    jmp rdbam_dd
+hd_rdbam
+    lda bam1
+    beq hd_rdbam_read
+    jmp bamend
+hd_rdbam_read
+    lda #0
+    sta hd_bam_op
+    jmp hd_bam_transfer
+bamout
+    lda hd_mode
+    bne hd_bamout
+    jmp bamout_dd
+hd_bamout
+    lda #1
+    sta hd_bam_op
+hd_bam_transfer
+    lda jobnum
+    pha
+    lda #1
+    sta hd_bam_busy
+    lda #>bam1
+    sta hd_bam_page
+hd_bam_transfer_page
+    lda hd_bam_page
+    sta bufind+7
+    sec
+    sbc #>bam1-1
+    tax
+    lda #7
+    jsr setts
+    lda hd_bam_op
+    bne hd_bam_transfer_write
+    jsr doread
+    cmp #2
+    bcs hd_bam_transfer_error
+    jmp hd_bam_transfer_next
+hd_bam_transfer_write
+    jsr dowrit
+    cmp #2
+    bcs hd_bam_transfer_error
+hd_bam_transfer_next
+    inc hd_bam_page
+    lda hd_bam_page
+    cmp #>bam1+4
+    bcc hd_bam_transfer_page
+    lda #>bam1
+    sta bufind+7
+    pla
+    sta jobnum
+    lda #0
+    sta wbam
+    sta hd_bam_busy
+    rts
+hd_bam_transfer_error
+    sta hd_saved
+    jsr hd_bam_abort
+    pla
+    sta jobnum
+    ldx #7
+    lda hd_saved
+    jmp error
+hd_bam_abort
+    lda hd_bam_busy
+    beq hd_bam_abort_done
+    lda #>bam1
+    sta bufind+7
+    lda #0
+    sta bam1
+    sta hd_bam_busy
+hd_bam_abort_done
+    rts
+
+clrbam
+    lda hd_mode
+    bne hd_clrbam
+    jmp clrbam_dd
+hd_clrbam
+    lda #0
+    tay
+hd_clear_bams
+    sta bam1,y
+    sta bam2,y
+    sta $0c00,y
+    sta $0d00,y
+    iny
+    bne hd_clear_bams
+    rts
+
+newmap
+    lda hd_mode
+    bne hd_newmap
+    jmp newmap_dd
+hd_newmap
+    jsr hd_clrbam
+    lda #>bam1
+    sta bmpnt+1
+    lda #0
+    sta bmpnt
+    lda #1
+    sta hd_bam_page
+hd_newmap_header
+    ldy #0
+    lda hd_bam_page
+    cmp #4
+    beq hd_newmap_last
+    lda dirtrk
+    sta (bmpnt),y
+    iny
+    lda hd_bam_page
+    clc
+    adc #1
+    bne hd_newmap_link
+hd_newmap_last
+    iny
+    lda #255
+hd_newmap_link
+    sta (bmpnt),y
+    iny
+    lda vernum
+    sta (bmpnt),y
+    iny
+    eor #255
+    sta (bmpnt),y
+    iny
+    lda dskid
+    sta (bmpnt),y
+    iny
+    lda dskid+1
+    sta (bmpnt),y
+    iny
+    lda iobyte
+    sta (bmpnt),y
+    inc bmpnt+1
+    inc hd_bam_page
+    lda hd_bam_page
+    cmp #5
+    bcc hd_newmap_header
+    lda #1
+    sta track
+hd_newmap_track
+    jsr hd_bamtrk
+    lda track
+    cmp startrk
+    bcc hd_newmap_allocated
+    cmp maxtrk
+    bcs hd_newmap_allocated
+    lda #80
+    sta (bmpnt),y
+    lda #255
+    bne hd_newmap_bitmap
+hd_newmap_allocated
+    lda #0
+    sta (bmpnt),y
+hd_newmap_bitmap
+    iny
+    sta (bmpnt),y
+    cpy #10
+    bcc hd_newmap_bitmap
+    inc track
+    lda track
+    cmp #81
+    bcc hd_newmap_track
+    lda #1
+    sta wbam
+    lda dirtrk
+    sta track
+    lda #0
+    sta sector
+hd_newmap_reserved
+    jsr wused
+    inc sector
+    lda sector
+    cmp #5
+    bcc hd_newmap_reserved
+    lda dirst
+    sta sector
+    jsr wused
+    jmp nfcalc
+
+mapout
+    lda hd_mode
+    bne hd_mapout
+    jmp mapout_dd
+hd_mapout
+    lda wbam
+    beq hd_mapout_done
+    lda #1
+    sta cont
+hd_mapout_check
+    lda cont
+    sta track
+    jsr hd_bamtrk
+    jsr avck
+    inc cont
+    lda cont
+    cmp #81
+    bcc hd_mapout_check
+    jsr hd_bamout
+hd_mapout_done
+    lda #0
+    sta wbam
+    rts
+
+hd_code_end

@@ -1,0 +1,9 @@
+* text=auto
+*.py text eol=lf
+*.md text eol=lf
+*.src text eol=lf
+*.yml text eol=lf
+upstream/source/* -text
+*.bin binary
+*.zip binary
+*.OBJ -text

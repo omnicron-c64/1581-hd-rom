@@ -1,0 +1,17 @@
+{
+  "rom": "upstream/1581-rom.318045-02.bin",
+  "revision": "318045-02",
+  "size_bytes": 32768,
+  "load_address": 32768,
+  "sha256": "8f689277f36be357f5f105e6e606c35c42e73c581cdeec14b58f31850dfbcfcb",
+  "source_url": "https://www.zimmers.net/anonftp/pub/cbm/firmware/drives/new/1581/1581-rom.318045-02.bin",
+  "source_archive_revision": "318045-01",
+  "target": {
+    "mechanism": "Chinon FZ-357A",
+    "controller": "WD1770 or WD1772; installed variant unknown",
+    "ram_bytes": 8192,
+    "hd_volumes": 1,
+    "hd_sector_capacity_bytes": 1638400,
+    "retain_dd_support": true
+  }
+}

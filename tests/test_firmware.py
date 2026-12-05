@@ -1,0 +1,446 @@
+"""Execute the built 6502 code with py65 and a synthetic WD177x sector model.
+
+This is not a drive emulator: seek is stubbed, and electrical signals, actual
+rotation, CRC generation and analog media behavior require hardware testing.
+"""
+import binascii
+import json
+import unittest
+from pathlib import Path
+
+from py65.devices.mpu6502 import MPU
+
+ROOT = Path(__file__).resolve().parents[1]
+SYMBOLS = json.loads((ROOT / "build/symbols-hd.json").read_text())
+ROM = (ROOT / "build/1581-318045-02-hd-experimental.bin").read_bytes()
+
+
+class DiskMemory(list):
+    def __init__(self):
+        super().__init__([0] * 65536)
+        self[0x8000:] = ROM
+        self.disk = {}
+        self.stream = None
+        self.position = 0
+        self.operation = None
+        self.final_status = 0
+        self.forced_status = 0
+        self.reads = 0
+        self.corrupt_read = None
+        self.read_error_on = None
+        self.commands = []
+        self.format_stream = bytearray()
+        self.format_count = 0
+        self.cpu = None
+        self.last_byte_cycle = None
+        self.byte_intervals = []
+        self.type_one = False
+        self.index_period_cycles = 800000  # 150 RPM at a 2 MHz CPU clock
+        self.index_enabled = True
+        self.write_protected = False
+
+    def key(self):
+        return (super().__getitem__(0x6001), super().__getitem__(0x4000) & 1,
+                super().__getitem__(0x6002))
+
+    def data_access(self):
+        cycle = self.cpu.processorCycles
+        if self.last_byte_cycle is not None:
+            self.byte_intervals.append(cycle - self.last_byte_cycle)
+        self.last_byte_cycle = cycle
+
+    def __getitem__(self, address):
+        if address == 0x4000:
+            return (super().__getitem__(address) & ~0x9a) | 0x80
+        if address == 0x4001:
+            return (super().__getitem__(address) & ~0x40) | (0 if self.write_protected else 0x40)
+        if address == 0x6000:
+            if self.stream is not None:
+                return 3
+            if self.type_one:
+                return 2 if self.index_enabled and self.cpu.processorCycles % self.index_period_cycles < 6000 else 0
+            return self.final_status
+        if address == 0x6003 and self.operation == "read" and self.stream is not None:
+            self.data_access()
+            value = self.stream[self.position]
+            self.position += 1
+            if self.position == len(self.stream):
+                self.stream = None
+            return value
+        return super().__getitem__(address)
+
+    def __setitem__(self, address, value):
+        if address == 0x6000:
+            self.type_one = False
+            self.commands.append((value, self.key()))
+            self.last_byte_cycle = None
+            self.position = 0
+            if value & 0xf0 == 0x80:
+                self.reads += 1
+                self.operation = "read"
+                self.stream = bytearray(self.disk.get(self.key(), bytes(512)))
+                if self.reads == self.corrupt_read:
+                    self.stream[511] ^= 1
+                self.final_status = 8 if self.reads == self.read_error_on else self.forced_status
+            elif value & 0xf0 == 0xa0:
+                self.operation = "write"
+                self.stream = bytearray(512)
+                self.final_status = self.forced_status
+            elif value & 0xf0 == 0xf0:
+                self.operation = "format"
+                self.stream = bytearray()
+                self.format_stream = bytearray()
+                self.format_count = 0
+                self.final_status = self.forced_status
+            else:
+                self.type_one = True
+                self.operation = None
+                self.stream = None
+                self.final_status = 0
+            return
+        if address == 0x6003 and self.operation == "write" and self.stream is not None:
+            self.data_access()
+            self.stream[self.position] = value
+            self.position += 1
+            if self.position == 512:
+                self.disk[self.key()] = bytes(self.stream)
+                self.stream = None
+            return
+        if address == 0x6003 and self.operation == "format" and self.stream is not None:
+            self.data_access()
+            self.format_stream.append(value)
+            self.format_count += 2 if value == 0xf7 else 1
+            if self.format_count >= 12500:
+                self.stream = None
+                self.parse_format()
+            return
+        super().__setitem__(address, value)
+
+    def parse_format(self):
+        raw = bytes(self.format_stream)
+        position = 0
+        while True:
+            position = raw.find(b"\xf5\xf5\xf5\xfe", position)
+            if position < 0:
+                return
+            track, side, sector, size = raw[position+4:position+8]
+            assert size == 2
+            data_start = raw.index(b"\xf5\xf5\xf5\xfb", position+8) + 4
+            self.disk[track, side, sector] = raw[data_start:data_start+512]
+            position = data_start + 512
+
+
+class Machine:
+    def __init__(self, hd=True):
+        self.memory = DiskMemory()
+        self.cpu = MPU(memory=self.memory)
+        self.memory.cpu = self.cpu
+        self.controller_enabled = False
+        self.set("hd_mode", int(hd))
+        for i in range(9):
+            self.memory[SYMBOLS["bufind"] + i] = 3+i
+        for name, value in {"wdreadsector": 0x88, "wdwritesector": 0xaa,
+                            "wdwritetrack": 0xfa, "wdforceirq": 0xd0,
+                            "iobyte": 0xc0, "startrk": 1, "maxtrk": 81,
+                            "dirtrk": 40, "dskver": ord("H") if hd else ord("D"),
+                            "dirst": 5 if hd else 3}.items():
+            self.set(name, value)
+        self.call("psetdef")
+
+    def set(self, name, value):
+        self.memory[SYMBOLS[name]] = value
+
+    def get(self, name):
+        return self.memory[SYMBOLS[name]]
+
+    def rts(self):
+        self.cpu.pc = (self.cpu.stPopWord()+1) & 65535
+
+    def seek(self):
+        if self.controller_enabled:
+            target = self.memory[SYMBOLS["hdrs2"]+self.get("hdrjob")]
+            self.set("cmdtrk", target)
+            self.set("drvtrk", target)
+        address = SYMBOLS["header"]
+        self.memory[address:address+6] = [self.get("cmdtrk"), self.get("tcacheside"), 1, 2, 0, 0]
+        self.set("psectorsiz", 2)
+        self.rts()
+
+    def call(self, name, *, a=0, x=0, y=0, stops=(), traps=None, limit=1000000):
+        cpu = self.cpu
+        cpu.a, cpu.x, cpu.y = a, x, y
+        cpu.sp = SYMBOLS["dtos"]
+        cpu.stPushWord(0x7ffe)
+        cpu.pc = SYMBOLS[name]
+        traps = traps or {}
+        terminal = {SYMBOLS[s] for s in stops}
+        for _ in range(limit):
+            if cpu.pc == 0x7fff or cpu.pc in terminal:
+                return cpu.a
+            if cpu.pc in traps:
+                traps[cpu.pc]()
+            elif cpu.pc == SYMBOLS["seek"]:
+                self.seek()
+            else:
+                cpu.step()
+        raise AssertionError(f"{name} did not finish: PC=${cpu.pc:04X}")
+
+    def translate(self, track, sector, job=0):
+        self.set("nextjob", job)
+        self.set("hdrjob", 2*job)
+        self.set("info", 0x80)
+        self.set("info+1" if "info+1" in SYMBOLS else "hd_work", 0)
+        self.memory[SYMBOLS["info"]+1] = 0
+        self.memory[SYMBOLS["cacheoff"]+job] = 0
+        self.memory[SYMBOLS["hdrs"]+2*job:SYMBOLS["hdrs"]+2*job+2] = [track, sector]
+        self.call("trans_ts")
+        return (self.memory[SYMBOLS["hdrs2"]+2*job], self.get("tcacheside"),
+                self.memory[SYMBOLS["hdrs2"]+2*job+1], sector & 1)
+
+    def logical_io(self, track, sector, *, write=None, job=0):
+        physical = self.translate(track, sector, job)
+        self.set("cmdtrk", physical[0])
+        self.memory[0x4000] = physical[1]
+        command = SYMBOLS["wrtsd_dv"] if write is not None else SYMBOLS["read_dv"]
+        self.set("cindex", self.memory[SYMBOLS["cmdindex"]+command])
+        buffer = self.memory[SYMBOLS["bufind"]+job] << 8
+        if write is not None:
+            self.memory[buffer:buffer+256] = write
+        self.call("read_ctl", stops=("erret",))
+        status = self.memory[SYMBOLS["jobs"]+job]
+        return status, bytes(self.memory[buffer:buffer+256])
+
+    def enable_controller(self):
+        self.call("vectors")
+        self.controller_enabled = True
+        self.set("drvst", 0x20)
+        self.memory[0x4000] = 0x80  # no disk change; active-low ready
+
+    def initialize_dos(self):
+        def stub_initial_controller():
+            self.cpu.a = 0
+            self.rts()
+        self.call("restore", traps={SYMBOLS["strobe_controller"]: stub_initial_controller})
+        self.enable_controller()
+
+    def command(self, text, traps=None):
+        raw = text.encode("ascii")
+        start = SYMBOLS["cmdbuf"]
+        self.memory[start:start+len(raw)] = raw
+        self.memory[SYMBOLS["buftab"]+SYMBOLS["cbptr"]] = len(raw)
+        self.set("orgsa", 15)
+        self.call("parsxq", traps=traps, stops=("jidle",))
+        return bytes(self.memory[SYMBOLS["errbuf"]:SYMBOLS["errbuf"]+36])
+
+
+class FirmwareTests(unittest.TestCase):
+    def test_rom_signature_and_revision_02_dispatch(self):
+        self.assertEqual(len(ROM), 32768)
+        self.assertEqual(int.from_bytes(ROM[:2], "little"), binascii.crc_hqx(ROM[2:], 65535))
+        address = SYMBOLS["dispatch02"] - 32768
+        self.assertEqual(ROM[address:address+4], bytes([0x78, 0x6c, 0x48, 0]))
+        self.assertLess(SYMBOLS["hd_code_end"], 0xff00)
+        self.assertEqual(SYMBOLS["errbuf"]+36, SYMBOLS["hd_mode"])
+        self.assertLessEqual(SYMBOLS["hd_bam_busy"], 0x2ff)
+
+    def test_every_hd_logical_address(self):
+        m = Machine()
+        seen = set()
+        for track in range(1, 81):
+            for sector in range(80):
+                result = m.translate(track, sector)
+                self.assertEqual(result, (track-1, sector//40, (sector % 40)//2+1, sector & 1))
+                seen.add(result)
+        self.assertEqual(len(seen), 6400)
+
+    def test_every_dd_logical_address(self):
+        m = Machine(hd=False)
+        for track in range(1, 81):
+            for sector in range(40):
+                self.assertEqual(m.translate(track, sector),
+                                 (track-1, sector//20, (sector % 20)//2+1, sector & 1))
+        self.assertEqual(m.get("vernum"), ord("D"))
+
+    def test_bam_layout_all_tracks_and_free_count(self):
+        m = Machine()
+        m.call("newmap")
+        self.assertEqual(m.get("ndbl") + 256*m.get("ndbh"), 6320)
+        for track in range(1, 81):
+            m.set("track", track)
+            m.call("bamtrk", x=0x63)
+            self.assertEqual(m.cpu.x, 0x63)
+            pointer = m.get("bmpnt") + (m.memory[SYMBOLS["bmpnt"]+1] << 8)
+            self.assertEqual(pointer, 0xa00 + ((track-1)//20)*256 + 16 + ((track-1) % 20)*11)
+            count = m.memory[pointer]
+            bits = m.memory[pointer+1:pointer+11]
+            self.assertEqual(count, sum(int(x).bit_count() for x in bits))
+            self.assertEqual(count, 74 if track == 40 else 80)
+        for page in range(4):
+            header = m.memory[0xa00+256*page:0xa10+256*page]
+            self.assertEqual(header[:4], [40 if page < 3 else 0, page+2 if page < 3 else 255, ord("H"), ord("H") ^ 255])
+
+    def test_high_sector_allocation_and_free(self):
+        m = Machine()
+        m.call("newmap")
+        for track in (1, 20, 21, 39, 40, 41, 60, 61, 80):
+            for sector in (39, 40, 63, 64, 79):
+                m.set("track", track)
+                m.set("sector", sector)
+                m.call("wused")
+                m.call("bambit")
+                self.assertEqual(m.cpu.a, 0)
+                m.call("frets")
+                m.call("bambit")
+                self.assertNotEqual(m.cpu.a, 0)
+
+    def test_read_modify_write_preserves_other_half(self):
+        m = Machine()
+        for track, sector in ((1, 0), (1, 1), (40, 39), (40, 40), (80, 78), (80, 79)):
+            key = (track-1, sector//40, (sector % 40)//2+1)
+            original = bytes((i*13+7) & 255 for i in range(512))
+            m.memory.disk[key] = original
+            pattern = bytes([sector+1])*256
+            status, _ = m.logical_io(track, sector, write=pattern)
+            self.assertEqual(status, 0)
+            result = m.memory.disk[key]
+            offset = (sector & 1)*256
+            self.assertEqual(result[offset:offset+256], pattern)
+            self.assertEqual(result[256-offset:512-offset], original[256-offset:512-offset])
+            status, result = m.logical_io(track, sector)
+            self.assertEqual((status, result), (0, pattern))
+        # This idealized model measures execution spacing, not DRQ deadlines.
+        self.assertLessEqual(max(m.memory.byte_intervals), 64)
+
+    def test_write_protect_crc_and_verify_errors(self):
+        m = Machine()
+        m.set("wpstat", 8)
+        self.assertEqual(m.logical_io(1, 0, write=bytes(256))[0], 8)
+        self.assertFalse(any(cmd & 0xf0 == 0xa0 for cmd, _ in m.memory.commands))
+        m = Machine()
+        m.memory.forced_status = 8
+        self.assertEqual(m.logical_io(1, 0)[0], 5)
+        m = Machine()
+        m.memory.corrupt_read = 2
+        self.assertEqual(m.logical_io(80, 79, write=bytes([0x35])*256)[0], 7)
+
+    def test_format_stream_and_verify_twenty_sectors(self):
+        m = Machine()
+        m.set("cmdtrk", 79)
+        m.set("tcacheside", 1)
+        m.memory[0x4000] = 1
+        m.set("fillbyte", 0)
+        m.call("fmtrk", stops=("errr",))
+        self.assertEqual(set(m.memory.disk), {(79, 1, sector) for sector in range(1, 21)})
+        self.assertTrue(all(value == bytes(512) for value in m.memory.disk.values()))
+        self.assertEqual(m.call("fmtver_ctl", stops=("errr",)), 0)
+        self.assertEqual(m.memory.reads, 20)
+        # Four BAM pages remain outside the fixed HD I/O buffer.
+        self.assertEqual(m.memory[0xa00:0xe00], [0]*1024)
+
+    def test_hd_format_rotation_guard(self):
+        for period, enabled, expected_carry in ((800000, True, 0), (400000, True, 1),
+                                               (800000, False, 1)):
+            m = Machine()
+            m.memory.index_period_cycles = period
+            m.memory.index_enabled = enabled
+            m.call("hd_check_rotation")
+            self.assertEqual(m.cpu.p & 1, expected_carry)
+        m = Machine()
+        m.memory.index_period_cycles = 400000
+        self.assertEqual(m.call("fmtrk", stops=("errr",)), 6)
+        self.assertFalse(any(cmd & 0xf0 == 0xf0 for cmd, _ in m.memory.commands))
+
+    def test_four_bam_pages_through_real_job_scheduler(self):
+        m = Machine()
+        m.call("newmap")
+        expected = bytes(m.memory[0xa00:0xe00])
+        m.enable_controller()
+        m.call("bamout")
+        self.assertEqual(m.memory[SYMBOLS["bufind"]+7], 0x0a)
+        m.memory[0xa00:0xe00] = bytes(1024)
+        m.set("revcnt", 2)
+        m.memory.read_error_on = m.memory.reads + 3  # transient CRC error on BAM page C
+        m.call("rdbam")
+        self.assertEqual(bytes(m.memory[0xa00:0xe00]), expected)
+        self.assertEqual(m.memory[SYMBOLS["bufind"]+7], 0x0a)
+        self.assertEqual(m.get("hd_bam_busy"), 0)
+
+    def test_aborted_bam_io_restores_mapping_and_invalidates_bam(self):
+        m = Machine()
+        m.memory[SYMBOLS["bufind"]+7] = 0x0c
+        m.set("hd_bam_busy", 1)
+        m.set("bam1", 40)
+        m.call("hd_bam_abort")
+        self.assertEqual(m.memory[SYMBOLS["bufind"]+7], 0x0a)
+        self.assertEqual(m.get("bam1"), 0)
+        self.assertEqual(m.get("hd_bam_busy"), 0)
+
+    def test_mode_commands_through_dos_parser_with_print_cr(self):
+        m = Machine()
+        m.initialize_dos()
+        self.assertEqual(m.get("hd_mode"), 0)
+        for command, mode, sectors, version in (("U0>H\r", 1, 80, "H"),
+                                                 ("U0>D\r", 0, 40, "D"),
+                                                 ("U0>H", 1, 80, "H")):
+            status = m.command(command)
+            self.assertEqual(m.get("hd_mode"), mode, status)
+            self.assertEqual(m.get("numsec"), sectors, status)
+            self.assertEqual(m.get("vernum"), ord(version), status)
+
+    def test_new_command_creates_hd_directory_and_bam(self):
+        m = Machine()
+        m.initialize_dos()
+        m.command("U0>H\r")
+        def format_media():
+            # The streaming formatter and rotation guard have separate tests.
+            # Here the DOS NEW path runs against already blank synthetic media.
+            m.memory.disk = {(t, s, n): bytes(512) for t in range(80)
+                             for s in range(2) for n in range(1, 21)}
+            m.rts()
+        status = m.command("N0:HDTEST,42\r", {SYMBOLS["format"]: format_media})
+        self.assertTrue(status.startswith(b"00,"), status)
+        self.assertEqual(m.get("dirst"), 5)
+        self.assertEqual(m.get("dskver"), ord("H"))
+        header = m.memory.disk[39, 0, 1][:256]
+        self.assertEqual(header[:3], bytes([40, 5, ord("H")]))
+        self.assertEqual(header[4:10], b"HDTEST")
+        self.assertEqual(header[22:24], b"42")
+        self.assertEqual(m.get("ndbl")+256*m.get("ndbh"), 6320)
+
+    def test_dd_new_command_regression(self):
+        m = Machine(hd=False)
+        m.initialize_dos()
+        def format_media():
+            m.memory.disk = {(t, s, n): bytes(512) for t in range(80)
+                             for s in range(2) for n in range(1, 11)}
+            m.rts()
+        status = m.command("N0:DDTEST,81\r", {SYMBOLS["format"]: format_media})
+        self.assertTrue(status.startswith(b"00,"), status)
+        self.assertEqual(m.get("dirst"), 3)
+        self.assertEqual(m.get("dskver"), ord("D"))
+        self.assertEqual(m.get("ndbl")+256*m.get("ndbh"), 3160)
+
+    def test_allocator_exceeds_dd_capacity(self):
+        m = Machine()
+        m.call("newmap")
+        allocated = set()
+        for _ in range(3300):
+            m.call("intts")
+            block = (m.get("track"), m.get("sector"))
+            self.assertNotIn(block, allocated)
+            self.assertNotEqual(block[0], 40)
+            allocated.add(block)
+        self.assertEqual(m.get("ndbl")+256*m.get("ndbh"), 3020)
+        self.assertTrue(any(sector >= 40 for _, sector in allocated))
+
+    def test_dd_wrappers_reach_stock_paths(self):
+        m = Machine(hd=False)
+        for name, target in (("read_ctl", "read_ctl_dd"), ("newmap", "newmap_dd"),
+                             ("bamout", "bamout_dd"), ("rdbam", "rdbam_dd"),
+                             ("fmtver_ctl", "fmtver_ctl_dd"), ("clrbam", "clrbam_dd")):
+            m.call(name, stops=(target,))
+            self.assertEqual(m.cpu.pc, SYMBOLS[target])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

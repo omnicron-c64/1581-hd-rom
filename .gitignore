@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+/build/
+/eprom/
+/1581-HD-EPROM-experimental.zip
+/analysis/rebuilt-01.bin
+/analysis/symbols-01.json
+/.publish/
