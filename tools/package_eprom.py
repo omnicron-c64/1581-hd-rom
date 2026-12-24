@@ -4,6 +4,8 @@ import json
 import zipfile
 from pathlib import Path
 
+import patch_jiffydos
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -73,6 +75,9 @@ See the project README.md for complete usage and validation limits.
     (destination / stock_name).write_bytes(stock)
     with (destination / "SHA256SUMS.txt").open("a", encoding="ascii") as output:
         output.write(f"{manifest['sha256']}  {stock_name}\n")
+    # Only this project's code; for a user's own JiffyDOS ROM.
+    hunks, _ = patch_jiffydos.changes()
+    (destination / "JIFFYDOS-1581-6.01-HD.ips").write_bytes(patch_jiffydos.ips(hunks))
     archive = ROOT / "1581-HD-EPROM-experimental.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as package:
         for name in [*images, stock_name, "SHA256SUMS.txt", "PROGRAMMING.txt"]:

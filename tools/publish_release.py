@@ -79,6 +79,7 @@ def main():
         ROOT / "eprom/1581-HD-REV02-27C256-32K.bin",
         ROOT / "eprom/1581-HD-REV02-MIRRORED-64K.bin",
         ROOT / "eprom/STOCK-318045-02-32K.bin",
+        ROOT / "eprom/JIFFYDOS-1581-6.01-HD.ips",
         ROOT / "eprom/SHA256SUMS.txt",
         ROOT / "eprom/PROGRAMMING.txt",
         ROOT / "build/build-report.json",

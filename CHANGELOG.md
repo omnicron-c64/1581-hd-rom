@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-alpha.3
 
 - Fix `LOAD"$",8` in HD mode: `rdbam` restored a stale job number when the BAM
   was already in memory, so the disk name came from the wrong buffer and the
@@ -14,10 +14,11 @@
 - Define the `.d8h` disk image, see [the image format](docs/IMAGE-FORMAT.md),
   and add `tools/d8h.py` to create, list, fill and check such images.
 - Add `tools/patch_jiffydos.py`, which adds the HD support to a user's own
-  JiffyDOS 1581 ROM, see [HD support for JiffyDOS](docs/JIFFYDOS.md).
+  JiffyDOS 1581 ROM, see [HD support for JiffyDOS](docs/JIFFYDOS.md). Releases
+  have the same changes as an IPS patch.
 - Add regression tests for the ROM changes and tests for the two new tools.
 
-These fixes are in the source only; the alpha.2 binaries do not have them.
+The alpha.1 and alpha.2 binaries have the two bugs above; use alpha.3.
 
 ## v0.1.0-alpha.2
 

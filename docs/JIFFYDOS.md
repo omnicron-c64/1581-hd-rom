@@ -15,7 +15,8 @@ version gives a warning, and is refused if the bytes to be changed are not the
 expected ones.
 
 `--ips build/jiffydos-1581-hd.ips` writes the changes as an IPS patch instead,
-for people without Python. It holds only this project's code. An IPS program
+for people without Python. Releases have it as
+`JIFFYDOS-1581-6.01-HD.ips`. It holds only this project's code. An IPS program
 does not check the ROM, so compare the SHA-256 first.
 
 ## How it works

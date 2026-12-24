@@ -12,12 +12,13 @@ Experimental high-density floppy firmware for the Commodore 1581, based on
 | [Disk images](docs/IMAGE-FORMAT.md)
 | [Testing and hardware results](docs/TESTING.md)
 
-Version `v0.1.0-alpha.2` corrects an inherited write-precompensation selection
-bug. The historical `v0.1.0-alpha.1` image still contains the stock behavior.
-See [the precompensation analysis](docs/PRECOMPENSATION.md) for the difference
+Version `v0.1.0-alpha.3` fixes the HD directory listing and the very slow HD
+format of the earlier versions, and reads ahead, which makes loading faster.
+See [the changelog](CHANGELOG.md). `v0.1.0-alpha.2` corrected an inherited
+write-precompensation selection bug, which `v0.1.0-alpha.1` still has. See [the precompensation analysis](docs/PRECOMPENSATION.md) for the difference
 and the remaining hardware-validation limits.
 
-Use the `v0.1.0-alpha.2` prerelease's 32 KiB raw image for a suitable
+Use the `v0.1.0-alpha.3` prerelease's 32 KiB raw image for a suitable
 27256/27C256 replacement, or the mirrored 64 KiB image only with a compatible
 larger-chip setup. See the programming guide before choosing an image.
 
@@ -119,7 +120,7 @@ python tools/d8h.py check disk.d8h
 ## JiffyDOS
 
 If you own the JiffyDOS 1581 ROM, `tools/patch_jiffydos.py` adds the HD support
-to it. See [HD support for JiffyDOS](docs/JIFFYDOS.md).
+to it, or use the IPS patch from the release. See [HD support for JiffyDOS](docs/JIFFYDOS.md).
 
 ## Compatibility limits
 

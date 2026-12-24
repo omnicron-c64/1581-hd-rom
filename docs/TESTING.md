@@ -3,8 +3,10 @@
 ## Current status
 
 The alpha.1 image passed **16 local software tests**. The alpha.2 build
-passes **22 tests**, including six new write-precompensation
-regressions. These use py65 1.2.0, executing
+passed **22 tests**, including six new write-precompensation
+regressions. The alpha.3 build passes **44 tests**. It also ran in an emulated
+1581 (6502, WD1772 and a turning HD disk) connected to a real C64: loads, saves
+past 800 KB, a full format, directories and resets. These use py65 1.2.0, executing
 the assembled 6502 code against a synthetic WD177x sector model. The test suite
 uses seek stubs. **No physical 1581, WD1770/WD1772, FZ-357A, or FB-357A hardware
 has been tested for this project.** There are no confirmed hardware results yet.
