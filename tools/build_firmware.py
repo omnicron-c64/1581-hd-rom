@@ -15,7 +15,7 @@ def replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
-def sources(hd=False):
+def sources(hd=False, name=None):
     files = {p.name: p.read_text() for p in (ROOT / "upstream/source").glob("*.SRC")}
     files["DSKINT.SRC"] = replace_once(files["DSKINT.SRC"],
         "\tbne  perr2", "\t.byte $d0,$00 ; revision 02 checksum-test bypass")
@@ -59,7 +59,7 @@ def sources(hd=False):
             "\t.INCLUDE vects", "\t.INCLUDE precomp\n\t.INCLUDE hdsupport\n\t.INCLUDE vects")
         files["PRECOMP.SRC"] = (ROOT / "firmware/precomp.src").read_text()
         files["HDSUPPOR.SRC"] = (ROOT / "firmware/hd-support.src").read_text()
-    destination = ROOT / "build" / ("source-hd" if hd else "source-rev02")
+    destination = ROOT / "build" / (name or ("source-hd" if hd else "source-rev02"))
     destination.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():
         (destination / name).write_text(text, encoding="ascii")

@@ -112,6 +112,11 @@ python tools/d8h.py from-d81 old.d81 new.d8h
 python tools/d8h.py check disk.d8h
 ```
 
+## JiffyDOS
+
+If you own the JiffyDOS 1581 ROM, `tools/patch_jiffydos.py` adds the HD support
+to it. See [HD support for JiffyDOS](docs/JIFFYDOS.md).
+
 ## Compatibility limits
 
 - Standard DOS operations and IEC transfers are the initial target. The normal

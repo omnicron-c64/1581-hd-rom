@@ -10,7 +10,9 @@
   a full HD format needed more than 25 minutes in emulation.
 - Define the `.d8h` disk image, see [the image format](docs/IMAGE-FORMAT.md),
   and add `tools/d8h.py` to create, list, fill and check such images.
-- Add regression tests for both ROM fixes and tests for the image tool.
+- Add `tools/patch_jiffydos.py`, which adds the HD support to a user's own
+  JiffyDOS 1581 ROM, see [HD support for JiffyDOS](docs/JIFFYDOS.md).
+- Add regression tests for both ROM fixes and tests for the two new tools.
 
 These fixes are in the source only; the alpha.2 binaries do not have them.
 
