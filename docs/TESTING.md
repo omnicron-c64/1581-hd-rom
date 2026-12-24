@@ -32,6 +32,11 @@ the test report identifies the tested image; a different image needs a new run.
   preservation of unrelated command bits, and command-byte traces from DD
   cached writes, HD sector writes, and the streaming formatter.
 
+- Regressions for the two fixes after alpha.2: the job number across `rdbam`,
+  and a format verify that never waits for the adjacent sector.
+- `tools/d8h.py`: its empty image equals what the ROM's NEW command writes,
+  files of all sizes, more than 800 KB, a full disk, and damaged block maps.
+
 Run the suite with `python tools/check_firmware.py`. Simulation does not test
 analog recording, actual DRQ timing, real CRC generation, motor spin-up,
 physical stepping, rotation variation, electrical signals, or application

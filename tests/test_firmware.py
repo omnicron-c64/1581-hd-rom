@@ -421,6 +421,28 @@ class FirmwareTests(unittest.TestCase):
         # Four BAM pages remain outside the fixed HD I/O buffer.
         self.assertEqual(m.memory[0xa00:0xe00], [0]*1024)
 
+    def test_format_verify_never_waits_for_the_adjacent_sector(self):
+        # Comparing 512 bytes takes longer than the gap, so reading sectors in
+        # order would cost a full 400 ms revolution for each of them.
+        m = Machine()
+        m.set("cmdtrk", 10)
+        m.set("fillbyte", 0)
+        self.assertEqual(m.call("fmtver_ctl", stops=("errr",)), 0)
+        order = [key[2] for command, key in m.memory.commands if command & 0xf0 == 0x80]
+        self.assertEqual(sorted(order), list(range(1, 21)))
+        self.assertFalse(any(b == a + 1 for a, b in zip(order, order[1:])), order)
+
+    def test_rdbam_with_bam_in_memory_keeps_the_job_number(self):
+        # rddir reads the header into the current buffer and then calls rdbam;
+        # a stale job number made LOAD"$" take the disk name from elsewhere.
+        for hd in (True, False):
+            m = Machine(hd=hd)
+            m.set("bam1", 40)
+            m.set("jobnum", 3)
+            m.set("tmpjbn", 6)
+            m.call("rdbam")
+            self.assertEqual(m.get("jobnum"), 3)
+
     def test_hd_format_rotation_guard(self):
         for period, enabled, expected_carry in ((800000, True, 0), (400000, True, 1),
                                                (800000, False, 1)):

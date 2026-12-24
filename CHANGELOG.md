@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Fix `LOAD"$",8` in HD mode: `rdbam` restored a stale job number when the BAM
+  was already in memory, so the disk name came from the wrong buffer and the
+  listing broke off after its first line.
+- Verify a formatted track in two passes, odd sectors and then even ones. In
+  sector order each compare missed the next sector and cost a revolution, so
+  a full HD format needed more than 25 minutes in emulation.
+- Define the `.d8h` disk image, see [the image format](docs/IMAGE-FORMAT.md),
+  and add `tools/d8h.py` to create, list, fill and check such images.
+- Add regression tests for both ROM fixes and tests for the image tool.
+
+These fixes are in the source only; the alpha.2 binaries do not have them.
+
 ## v0.1.0-alpha.2
 
 - Correct the inherited WD177x active-low write-precompensation selection in

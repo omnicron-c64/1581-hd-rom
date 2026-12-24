@@ -373,10 +373,19 @@ hd_format_compare_byte
     bne hd_format_verify_bad
     iny
     bne hd_format_compare_byte
+    ; Odd sectors, then even ones: comparing takes longer than the gap, so
+    ; the next sector in order would be missed and cost a full revolution.
+    inc hd_sector
     inc hd_sector
     lda hd_sector
+    cmp #22
+    beq hd_format_verified
     cmp #21
-    bcc hd_format_verify_sector
+    bne hd_format_verify_sector
+    lda #2
+    sta hd_sector
+    bne hd_format_verify_sector
+hd_format_verified
     lda #0
     rts
 hd_format_verify_bad
@@ -431,6 +440,8 @@ rdbam
     bne hd_rdbam
     jmp rdbam_dd
 hd_rdbam
+    lda jobnum      ; bamend restores it from here, as rdbam_dd does
+    sta tmpjbn
     lda bam1
     beq hd_rdbam_read
     jmp bamend

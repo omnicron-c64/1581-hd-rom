@@ -9,6 +9,7 @@ Experimental high-density floppy firmware for the Commodore 1581, based on
 | [Programming a ROM](docs/PROGRAMMING.md)
 | [Build instructions](docs/BUILDING.md)
 | [Disk format](docs/FORMAT.md)
+| [Disk images](docs/IMAGE-FORMAT.md)
 | [Testing and hardware results](docs/TESTING.md)
 
 Version `v0.1.0-alpha.2` corrects an inherited write-precompensation selection
@@ -95,6 +96,21 @@ period of approximately 200 ms and a missing index are rejected. The guard
 uses the stock delay routine and CPU timing. Its behavior with real index
 pulses must be checked on the actual board; it is not a substitute for testing
 the drive's electrical interface.
+
+## Disk images
+
+HD disks can be stored as `.d8h` files: 1,638,400 bytes, all blocks in order,
+as a `.d81` does for DD disks. [The image format](docs/IMAGE-FORMAT.md)
+describes it. `tools/d8h.py` needs only Python 3.10+:
+
+```text
+python tools/d8h.py new disk.d8h --name "MY DISK" --id 42
+python tools/d8h.py add disk.d8h game.prg
+python tools/d8h.py dir disk.d8h
+python tools/d8h.py extract disk.d8h GAME copy.prg
+python tools/d8h.py from-d81 old.d81 new.d8h
+python tools/d8h.py check disk.d8h
+```
 
 ## Compatibility limits
 
