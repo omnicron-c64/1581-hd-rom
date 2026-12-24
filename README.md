@@ -54,9 +54,13 @@ from normal file allocation.
 HD uses synchronous 512-byte sector I/O, with read/modify/write for a 256-byte
 DOS block. Each write preserves the other half of the sector and performs
 read-back verification when the DOS verify flag is enabled. Four BAM pages
-occupy `$0A00–$0DFF`; the data buffer occupies `$0E00–$0FFF`, and verification
-uses `$1000–$11FF`. The new variables occupy unused bytes `$02F4–$02FD` after
-the stock variables. DD mode retains the original track-cache paths.
+occupy `$0A00–$0DFF`; the read-ahead window occupies `$0E00–$1DFF`, and
+verification uses `$1E00–$1FFF`. The new variables occupy unused bytes
+`$02F4–$02FF` after the stock variables. DD mode retains the original track-cache paths.
+
+A read takes up to eight consecutive sectors in one revolution, so the next
+fifteen blocks of a file usually need no disk access. Writes go to the disk at
+once; nothing is held back.
 
 ## Select a mode
 

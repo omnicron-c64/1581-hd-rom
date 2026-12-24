@@ -31,6 +31,6 @@ Mode selection is as in the plain HD ROM: `U0>H` and `U0>D`.
 ## Status
 
 Tested in an emulated 1581 only: HD and DD directories, load, save, reset and
-a full HD format. No physical hardware validation yet. JiffyDOS speeds up the
-transfer, not the disk: HD mode still reads one 256-byte block per revolution
-or so, which limits the speed.
+a full HD format. No physical 1581 validation yet. With the emulated drive on
+a real C64 a 10.7 KB program loads in about 4.3 seconds, with the plain HD ROM
+and the normal KERNAL in 23.5 seconds.

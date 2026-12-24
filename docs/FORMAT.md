@@ -66,10 +66,11 @@ are unused. DD mode retains the standard two-sector BAM and `3D` format.
 
 | Region | HD use |
 |---|---|
-| `$02F4-$02FD` | Additional state after the stock variables |
+| `$02F4-$02FF` | Additional state after the stock variables |
 | `$0A00-$0DFF` | Four resident BAM pages |
-| `$0E00-$0FFF` | One physical-sector data buffer |
-| `$1000-$11FF` | Read-back verification buffer |
+| `$0E00-$1DFF` | Read-ahead window: up to eight consecutive sectors of one side |
+| `$1E00-$1FFF` | Read-back verification buffer |
 
 HD mode bypasses the stock whole-track cache. DD mode uses the original cache
-paths. Raw cache-oriented U0 burst operations are rejected in HD mode.
+paths. The window uses the stock `cachetrk` and `cacheside`, so a disk change,
+a reset or a controller error ends it as they end the stock cache. Raw cache-oriented U0 burst operations are rejected in HD mode.

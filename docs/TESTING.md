@@ -34,10 +34,14 @@ the test report identifies the tested image; a different image needs a new run.
 
 - Regressions for the two fixes after alpha.2: the job number across `rdbam`,
   and a format verify that never waits for the adjacent sector.
+- Read-ahead: sector order, sides and tracks, read errors, disk changes, failed
+  writes, and 1,500 random reads and writes compared with a model.
 - `tools/d8h.py`: its empty image equals what the ROM's NEW command writes,
   files of all sizes, more than 800 KB, a full disk, and damaged block maps.
 
-Run the suite with `python tools/check_firmware.py`. Simulation does not test
+Run the suite with `python tools/check_firmware.py`. The next sector's read command must
+reach the WD177x within the sector gap; if a drive misses it, reading ahead
+still works but costs a revolution per sector. Simulation does not test
 analog recording, actual DRQ timing, real CRC generation, motor spin-up,
 physical stepping, rotation variation, electrical signals, or application
 compatibility. The tests are evidence about the implementation, not a claim

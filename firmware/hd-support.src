@@ -1,7 +1,9 @@
 ; Experimental FZ-357A HD support, derived from verified 318045-02.
 ; One volume: 80 cylinders, 80 logical 256-byte blocks per cylinder.
 ; Mode selection: U0>H / U0>D. Reset defaults to DD.
-; HD I/O is synchronous, using a 512-byte read/modify/write buffer.
+; HD I/O is synchronous, through a window of up to eight consecutive sectors
+; of one side. cachetrk and cacheside tell whose they are, so everything that
+; invalidates the stock track cache (disk change, reset, errors) ends it too.
 ; No added RAM. $02f4-$02ff are beyond the stock variables ($02f3).
 hd_mode = $02f4
 hd_sector = $02f5
@@ -13,8 +15,16 @@ hd_work = $02fa
 hd_count = $02fb
 hd_saved = $02fc
 hd_bam_busy = $02fd
-hd_buffer = $0e00
-hd_verify = $1000
+hd_first = $02fe        ; first sector in the window
+hd_filled = $02ff       ; number of sectors in it
+hd_buffer = $0e00       ; the window, $0e00-$1dff
+hd_window = 8
+hd_verify = $1e00
+
+; "Read sector, no transfer" ($aa): JiffyDOS's loader uses it, and then takes
+; the block from where ip+4 points, the window here. (The stock burst loader
+; computes a track cache address instead, but HD mode rejects that command.)
+hd_no_transfer = 27
 
 ; Explicit switching closes channels and flushes the old DD cache before
 ; changing geometry. Other U0 burst commands are unsupported in HD mode.
@@ -100,11 +110,79 @@ hd_directory_dd
     lda #3
     rts
 
+; A read whose sector is in the window needs no disk access. Does not return
+; to the caller then, as the stock routine.
 trk_in_mem
     lda hd_mode
-    bne hd_no_cache
+    bne hd_in_mem
     jmp trk_in_mem_dd
-hd_no_cache
+hd_in_mem
+    lda cindex
+    beq hd_in_mem_read
+    cmp #hd_no_transfer
+    bne hd_not_in_mem
+hd_in_mem_read
+    jsr hd_find
+    bcs hd_not_in_mem
+    jsr hd_copy_setup
+    lda cindex
+    bne hd_in_mem_done
+    jsr hd_copy_out
+hd_in_mem_done
+    jmp okfin
+hd_not_in_mem
+    rts
+
+; Is the current job's sector in the window? Carry clear: yes, and hd_io_page
+; is its page. Uses A and Y.
+hd_find
+    ldy hdrjob
+    lda hdrs2,y
+    cmp cachetrk
+    bne hd_find_no
+    lda tcacheside
+    cmp cacheside
+    bne hd_find_no
+    lda hdrs2+1,y
+    sec
+    sbc hd_first
+    bcc hd_find_no
+    cmp hd_filled
+    bcs hd_find_no
+    asl a
+    adc #>hd_buffer
+    sta hd_io_page
+    clc
+    rts
+hd_find_no
+    sec
+    rts
+
+; ip+2: the job's buffer, ip+4: its half of the sector at hd_io_page.
+hd_copy_setup
+    ldx nextjob
+    lda bufind,x
+    sta ip+3
+    ldy hdrjob
+    lda hdrs+1,y
+    and #1
+    clc
+    adc hd_io_page
+    sta ip+5
+    ldy #0
+    sty ip+2
+    sty ip+4
+    rts
+hd_copy_out
+    lda (ip+4),y
+    sta (ip+2),y
+    iny
+    bne hd_copy_out
+    rts
+
+hd_invalidate
+    lda #$80
+    sta cachetrk
     rts
 
 read_ctl
@@ -117,6 +195,8 @@ hd_logical_io
     cmp #0
     beq hd_job_supported
     cmp #8
+    beq hd_job_supported
+    cmp #hd_no_transfer
     beq hd_job_supported
     lda #$0e
     jmp errr
@@ -135,49 +215,39 @@ hd_job_size_ok
 hd_job_track_ok
     sta wdtrk
     jsr precmp
-    ldy hdrjob
-    lda hdrs2+1,y
-    sta hd_sector
-    lda hdrs+1,y
-    and #1
-    sta hd_half
-    lda #>hd_buffer
-    sta hd_io_page
-    jsr hd_read_sector
-    beq hd_job_read_ok
+    jsr hd_find         ; only a write can still find it here
+    bcc hd_job_have
+    jsr hd_fill
+    beq hd_job_have
     jmp errr
-hd_job_read_ok
-    ldx nextjob
-    lda bufind,x
-    sta ip+3
-    lda hd_half
-    clc
-    adc #>hd_buffer
-    sta ip+5
-    ldy #0
-    sty ip+2
-    sty ip+4
+hd_job_have
+    jsr hd_copy_setup
     lda cindex
     cmp #8
     beq hd_job_write
-hd_copy_from_sector
-    lda (ip+4),y
-    sta (ip+2),y
-    iny
-    bne hd_copy_from_sector
+    cmp #0
+    bne hd_job_pointer
+    jsr hd_copy_out
+hd_job_pointer
     lda #0
     jmp errr
 hd_job_write
     lda wpstat
-    beq hd_job_writable
+    beq hd_copy_to_sector
     lda #8
     jmp errr
-hd_job_writable
 hd_copy_to_sector
     lda (ip+2),y
     sta (ip+4),y
     iny
     bne hd_copy_to_sector
+; Until the sector is written and verified the window counts as invalid.
+    jsr hd_invalidate
+    ldy hdrjob
+    lda hdrs2+1,y
+    sta hd_sector
+    lda hd_io_page
+    sta hd_work
     jsr hd_write_sector
     beq hd_job_written
     jmp errr
@@ -191,24 +261,73 @@ hd_job_written
     jmp errr
 hd_job_compare
     ldy #0
-hd_compare_first
-    lda hd_buffer,y
-    cmp hd_verify,y
+    sty ip+2
+    sty ip+4
+    lda hd_work
+    sta ip+3
+    lda #>hd_verify
+    sta ip+5
+    ldx #2
+hd_compare
+    lda (ip+2),y
+    cmp (ip+4),y
     bne hd_job_verify_error
     iny
-    bne hd_compare_first
-hd_compare_second
-    lda hd_buffer+256,y
-    cmp hd_verify+256,y
-    bne hd_job_verify_error
-    iny
-    bne hd_compare_second
+    bne hd_compare
+    inc ip+3
+    inc ip+5
+    dex
+    bne hd_compare
 hd_job_success
+    lda cmdtrk
+    sta cachetrk
     lda #0
     jmp errr
 hd_job_verify_error
     lda #7
     jmp errr
+
+; Read the job's sector and those after it on this side into the window, all
+; in one revolution. An error after the first sector only ends the window.
+; Returns the controller status of the first sector, and its page.
+hd_fill
+    jsr hd_invalidate
+    ldy hdrjob
+    lda hdrs2+1,y
+    sta hd_sector
+    sta hd_first
+    lda #0
+    sta hd_filled
+    lda #>hd_buffer
+    sta hd_io_page
+hd_fill_next
+    jsr hd_read_sector
+    bne hd_fill_error
+    inc hd_filled
+    inc hd_io_page
+    inc hd_io_page
+    inc hd_sector
+    lda hd_sector
+    cmp #21
+    bcs hd_fill_done
+    lda hd_filled
+    cmp #hd_window
+    bcc hd_fill_next
+    bcs hd_fill_done
+hd_fill_error
+    ldx hd_filled
+    bne hd_fill_done
+    tax                 ; the status, and the flags for it
+    rts
+hd_fill_done
+    lda cmdtrk
+    sta cachetrk
+    lda tcacheside
+    sta cacheside
+    lda #>hd_buffer
+    sta hd_io_page
+    lda #0
+    rts
 
 ; Physical 512-byte transfers. These preserve the stock DRQ polling shape
 ; and WDTEST alignment. Return the controller status in A (zero = success).
@@ -276,6 +395,7 @@ hd_write_finished
 fmtrk
     lda hd_mode
     beq hd_format_stock
+    jsr hd_invalidate
     jsr hd_check_rotation
     bcc hd_format_stock
     lda #6
@@ -351,6 +471,7 @@ fmtver_ctl
     bne hd_format_verify
     jmp fmtver_ctl_dd
 hd_format_verify
+    jsr hd_invalidate
     jsr seek
     lda cmdtrk
     sta wdtrk

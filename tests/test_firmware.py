@@ -5,6 +5,7 @@ rotation, CRC generation and analog media behavior require hardware testing.
 """
 import binascii
 import json
+import random
 import unittest
 from pathlib import Path
 
@@ -197,11 +198,11 @@ class Machine:
         return (self.memory[SYMBOLS["hdrs2"]+2*job], self.get("tcacheside"),
                 self.memory[SYMBOLS["hdrs2"]+2*job+1], sector & 1)
 
-    def logical_io(self, track, sector, *, write=None, job=0):
+    def logical_io(self, track, sector, *, write=None, job=0, transfer=True):
         physical = self.translate(track, sector, job)
         self.set("cmdtrk", physical[0])
         self.memory[0x4000] = physical[1]
-        command = SYMBOLS["wrtsd_dv"] if write is not None else SYMBOLS["read_dv"]
+        command = SYMBOLS["wrtsd_dv" if write is not None else "read_dv" if transfer else "tread_dv"]
         self.set("cindex", self.memory[SYMBOLS["cmdindex"]+command])
         buffer = self.memory[SYMBOLS["bufind"]+job] << 8
         if write is not None:
@@ -209,6 +210,20 @@ class Machine:
         self.call("read_ctl", stops=("erret",))
         status = self.memory[SYMBOLS["jobs"]+job]
         return status, bytes(self.memory[buffer:buffer+256])
+
+    def job(self, track, sector, *, write=None, job=0, transfer=True):
+        """As logical_io, but as the scheduler: the window in memory first."""
+        physical = self.translate(track, sector, job)
+        command = SYMBOLS["wrtsd_dv" if write is not None else "read_dv" if transfer else "tread_dv"]
+        self.set("cindex", self.memory[SYMBOLS["cmdindex"]+command])
+        if write is None:
+            buffer = self.memory[SYMBOLS["bufind"]+job] << 8
+            self.memory[SYMBOLS["jobs"]+job] = command
+            self.set("cmdtrk", physical[0])
+            self.call("trk_in_mem", stops=("erret",))
+            if self.cpu.pc == SYMBOLS["erret"]:
+                return self.memory[SYMBOLS["jobs"]+job], bytes(self.memory[buffer:buffer+256])
+        return self.logical_io(track, sector, write=write, job=job, transfer=transfer)
 
     def enable_controller(self):
         self.call("vectors")
@@ -383,6 +398,7 @@ class FirmwareTests(unittest.TestCase):
             key = (track-1, sector//40, (sector % 40)//2+1)
             original = bytes((i*13+7) & 255 for i in range(512))
             m.memory.disk[key] = original
+            m.set("cachetrk", 0x80)  # as the DOS does when the disk changes
             pattern = bytes([sector+1])*256
             status, _ = m.logical_io(track, sector, write=pattern)
             self.assertEqual(status, 0)
@@ -395,6 +411,98 @@ class FirmwareTests(unittest.TestCase):
         # This idealized model measures execution spacing, not DRQ deadlines.
         self.assertLessEqual(max(m.memory.byte_intervals), 64)
 
+    @staticmethod
+    def pattern_disk():
+        return {(t, h, n): bytes((t*7 + h*31 + n*13 + i + i//256) & 255 for i in range(512))
+                for t in range(3) for h in range(2) for n in range(1, 21)}
+
+    def test_read_ahead_serves_sixteen_blocks_from_one_pass(self):
+        m = Machine()
+        m.memory.disk = self.pattern_disk()
+        bam = bytes(range(256))*4
+        m.memory[0xa00:0xe00] = bam
+        for sector in range(40):
+            status, data = m.job(2, sector)
+            key = (1, 0, sector//2 + 1)
+            self.assertEqual((status, data), (0, m.memory.disk[key][sector%2*256:sector%2*256+256]))
+        # 8 + 8 + 4 sectors, each read once and in order.
+        order = [key[2] for command, key in m.memory.commands if command & 0xf0 == 0x80]
+        self.assertEqual(order, list(range(1, 21)))
+        self.assertEqual(bytes(m.memory[0xa00:0xe00]), bam)
+
+    def test_read_ahead_window_is_for_its_own_side_and_track(self):
+        m = Machine()
+        m.memory.disk = self.pattern_disk()
+        for track, sector in ((1, 10), (1, 50), (2, 10), (1, 10), (1, 8), (1, 27)):
+            status, data = m.job(track, sector)
+            key = (track-1, sector//40, sector % 40//2 + 1)
+            self.assertEqual((status, data), (0, m.memory.disk[key][:256] if sector % 2 == 0
+                                              else m.memory.disk[key][256:]), (track, sector))
+
+    def test_read_ahead_error_only_matters_when_the_sector_is_wanted(self):
+        m = Machine()
+        m.memory.disk = self.pattern_disk()
+        m.memory.read_error_on = 3
+        for sector in range(4):
+            self.assertEqual(m.job(1, sector)[0], 0)
+        self.assertEqual(m.memory.reads, 3)
+        m.memory.read_error_on = 4
+        self.assertEqual(m.job(1, 4)[0], 5)
+        self.assertEqual(m.get("cachetrk"), 0x80)
+        self.assertEqual(m.job(1, 4), (0, m.memory.disk[0, 0, 3][:256]))
+
+    def test_read_without_transfer_points_into_the_window(self):
+        m = Machine()
+        m.memory.disk = self.pattern_disk()
+        buffer = m.memory[SYMBOLS["bufind"]] << 8
+        m.memory[buffer:buffer+256] = bytes([0x5a])*256
+        for sector in range(40):    # through the disk path and the window
+            self.assertEqual(m.job(3, sector, transfer=False), (0, bytes([0x5a])*256))
+            at = m.memory[SYMBOLS["ip"]+4] | m.memory[SYMBOLS["ip"]+5] << 8
+            self.assertEqual(bytes(m.memory[at:at+256]),
+                             m.memory.disk[2, 0, sector//2+1][sector%2*256:sector%2*256+256])
+        self.assertEqual(m.memory.reads, 20)
+
+    def test_disk_change_ends_the_read_ahead_window(self):
+        m = Machine()
+        m.memory.disk = self.pattern_disk()
+        m.job(1, 0)
+        m.memory.disk[0, 0, 1] = bytes([0x99])*512
+        self.assertNotEqual(m.job(1, 0)[1], bytes([0x99])*256)
+        m.set("cachetrk", 0x80)
+        self.assertEqual(m.job(1, 0)[1], bytes([0x99])*256)
+
+    def test_failed_writes_end_the_window(self):
+        for wpstat, corrupt, status in ((8, None, 8), (0, 9, 7)):
+            m = Machine()
+            m.memory.disk = self.pattern_disk()
+            m.set("wpstat", wpstat)
+            m.memory.corrupt_read = corrupt     # the verify after 8 sectors
+            self.assertEqual(m.job(1, 1, write=bytes(256))[0], status)
+            self.assertEqual(m.get("cachetrk"), 0x80)
+            m.memory.corrupt_read = None
+            self.assertEqual(m.job(1, 1), (0, m.memory.disk[0, 0, 1][256:]))
+
+    def test_random_reads_and_writes_match_a_model(self):
+        rng = random.Random(1581)
+        m = Machine()
+        m.memory.disk = self.pattern_disk()
+        model = {key: bytearray(value) for key, value in m.memory.disk.items()}
+        track, sector = 1, 0
+        for step in range(1500):
+            if rng.random() < 0.2:
+                track, sector = rng.randint(1, 3), rng.randrange(80)
+            else:
+                sector = (sector + 1) % 80
+            key, at = (track-1, sector//40, sector % 40//2 + 1), sector % 2*256
+            if rng.random() < 0.3:
+                block = rng.randbytes(256)
+                self.assertEqual(m.job(track, sector, write=block, job=rng.randrange(6))[0], 0)
+                model[key][at:at+256] = block
+            else:
+                self.assertEqual(m.job(track, sector, job=rng.randrange(6)), (0, bytes(model[key][at:at+256])), step)
+        self.assertEqual({k: bytes(v) for k, v in m.memory.disk.items()}, {k: bytes(v) for k, v in model.items()})
+
     def test_write_protect_crc_and_verify_errors(self):
         m = Machine()
         m.set("wpstat", 8)
@@ -404,7 +512,7 @@ class FirmwareTests(unittest.TestCase):
         m.memory.forced_status = 8
         self.assertEqual(m.logical_io(1, 0)[0], 5)
         m = Machine()
-        m.memory.corrupt_read = 2
+        m.memory.corrupt_read = 2  # sector 20 has none after it, so this is the verify
         self.assertEqual(m.logical_io(80, 79, write=bytes([0x35])*256)[0], 7)
 
     def test_format_stream_and_verify_twenty_sectors(self):
